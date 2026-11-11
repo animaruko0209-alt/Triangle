@@ -9,6 +9,8 @@
 #pragma comment(lib, "d3d11.lib") 
 #pragma comment(lib, "d3dcompiler.lib")// シェーダー用 
 #include "ObjLoader.h"
+#include "ObjCollision.h"
+#include <chrono>
 #include <algorithm>
 #include <limits>
 #include <cfloat>
@@ -1340,7 +1342,7 @@ void Clear_view()
         0);
 }
 
-void Render(const Vertex* vertices_, int vertexCount, const UINT* indices_, int indexCount, int move, SurfaceType surfaceType = SurfaceType::Textured, const XMMATRIX* modelTransform = nullptr, const ObjAsset* objAsset = nullptr)// Render change 7 / 22
+void Render(const Vertex* vertices_, int vertexCount, const UINT* indices_, int indexCount, int move, SurfaceType surfaceType = SurfaceType::Textured, const XMMATRIX* modelTransform = nullptr, const ObjAsset* objAsset = nullptr, const XMMATRIX* worldOverride = nullptr)// Render change 7 / 22
 {
 
     if (g_vb) { g_vb->Release(); g_vb = nullptr; }
@@ -1466,6 +1468,7 @@ void Render(const Vertex* vertices_, int vertexCount, const UINT* indices_, int 
 
     XMMATRIX world = scale * rotation * trans;
     if (modelTransform) world = *modelTransform * world;
+    if (worldOverride) world = *worldOverride;
     if (surfaceType == SurfaceType::Light) {
         world = XMMatrixScaling(0.09f, 0.09f, 0.09f) *
             XMMatrixTranslation(light_x, light_y, light_z);
@@ -1680,6 +1683,50 @@ void RenderSelectedBox()
         Render(vertices_cube, 24, indices_cube, IndexCountCube, 1, SurfaceType::Mirror);
     }
 }
+// R enables a separate two-OBJ simulation without changing the model selector.
+bool g_collisionDemo = false;
+CollisionBody g_bodies[2] = {
+    {{-1.5f, 0, 1}, {1.1f, 0.35f, 0.2f}},
+    {{1.5f, 0, 1}, {-1.1f, -0.25f, -0.15f}}
+};
+float g_collisionAngle = 0;
+const ObjAsset& CollisionAsset(int index) { return index == 0 ? g_objPlatonicMaterial : g_objDice; }
+XMMATRIX CollisionWorld(int index)
+{
+    const auto& p = g_bodies[index].position;
+    return CollisionAsset(index).fitTransform *
+        XMMatrixRotationRollPitchYaw(g_collisionAngle * 0.4f, g_collisionAngle, 0) *
+        XMMatrixTranslation(p[0], p[1], p[2]);
+}
+void UpdateCollisionDemo(float deltaTime)
+{
+    // Bounded substeps prevent fast motion from skipping through another body.
+    const int steps = (std::max)(1, static_cast<int>(std::ceil(deltaTime / (1.0f / 120))));
+    const float dt = deltaTime / steps;
+    for (int step = 0; step < steps; ++step) {
+        g_collisionAngle += dt;
+        for (int i = 0; i < 2; ++i) {
+            for (int axis = 0; axis < 3; ++axis)
+                g_bodies[i].position[axis] += g_bodies[i].velocity[axis] * dt;
+            ResolveWalls(WorldBounds(CollisionAsset(i).mesh, CollisionWorld(i)), g_bodies[i]);
+        }
+        if (ResolveCollision(WorldBounds(CollisionAsset(0).mesh, CollisionWorld(0)),
+            WorldBounds(CollisionAsset(1).mesh, CollisionWorld(1)), g_bodies[0], g_bodies[1]))
+            OutputDebugStringA("OBJ AABB collision\n");
+        for (int i = 0; i < 2; ++i)
+            ResolveWalls(WorldBounds(CollisionAsset(i).mesh, CollisionWorld(i)), g_bodies[i]);
+    }
+}
+void RenderCollisionDemo()
+{
+    for (int i = 0; i < 2; ++i) {
+        const auto& asset = CollisionAsset(i);
+        const XMMATRIX world = CollisionWorld(i);
+        Render(asset.mesh.vertices.data(), static_cast<int>(asset.mesh.vertices.size()),
+            asset.mesh.indices.data(), static_cast<int>(asset.mesh.indices.size()), 0,
+            SurfaceType::Mirror, nullptr, &asset, &world);
+    }
+}
 void AfterRender()
 {
     g_swapChain->Present(1, 0);
@@ -1761,12 +1808,24 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int)
     // --- ここまで追加 ---
 
     MSG msg = {};
+    auto previousFrame = std::chrono::steady_clock::now();
+    bool rWasDown = false;
     while (msg.message != WM_QUIT) {
         if (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessage(&msg);
             continue;
         }
+        const auto now = std::chrono::steady_clock::now();
+        const float dt = (std::min)(0.05f, std::chrono::duration<float>(now - previousFrame).count());
+        previousFrame = now;
+        const bool rDown = GetActiveWindow() == g_hWnd && (GetAsyncKeyState('R') & 0x8000);
+        if (rDown && !rWasDown) {
+            g_collisionDemo = !g_collisionDemo;
+            SetWindowTextW(g_hWnd, g_collisionDemo ? L"OBJ Collision Demo [R: Back]" : L"DirectX 11 Demo [R: Collision]");
+        }
+        rWasDown = rDown;
+        if (g_collisionDemo) UpdateCollisionDemo(dt);
         const int previousNum = num;
         if (GetActiveWindow() == g_hWnd) {
             if (GetAsyncKeyState('3') & 0x8000) {
@@ -1878,7 +1937,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int)
             IndexCount1 = cylinder.MkCylinder_Index3(num, indices);
         }
         RebuildBoxShape();
-        g_angle += 0.01f;
+        g_angle += 0.6f * dt;
         Clear_view();
         material.diffuse = g_texture1;
         Render(vertices, TriangleIndex::CylinderVertexCount3(num), indices, IndexCount1, 1);
@@ -1902,7 +1961,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int)
         float zr_old = zr;
         xr = 1.0f; yr = 1.0f; zr = 0.0f; // X/Y 回転で立体的に回転
         material.diffuse = g_texture1;
-        RenderSelectedBox();
+        if (g_collisionDemo) RenderCollisionDemo();
+        else RenderSelectedBox();
 
         // 状態を復元
         xr = xr_old; yr = yr_old; zr = zr_old;

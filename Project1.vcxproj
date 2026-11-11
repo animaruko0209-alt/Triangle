@@ -152,6 +152,7 @@
   <ItemGroup>
     <ClInclude Include="Vertex.h" />
     <ClInclude Include="ObjLoader.h" />
+    <ClInclude Include="ObjCollision.h" />
     <ClInclude Include="third_party\tinyobjloader\tiny_obj_loader.h" />
   </ItemGroup>
   <Target Name="CopyTextures" AfterTargets="Build">
