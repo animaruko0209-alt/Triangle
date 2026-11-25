@@ -141,6 +141,12 @@
     <None Include="Models\platonic_m.mtl" />
     <None Include="Models\dice2.obj" />
     <None Include="Models\dice2.mtl" />
+    <None Include="Models\footBall.obj" />
+    <None Include="Models\footBall.mtl" />
+    <None Include="Models\soccer_ball.obj" />
+    <None Include="Models\soccer_ball.mtl" />
+    <None Include="Models\bullet.obj" />
+    <None Include="Models\bullet.mtl" />
     <None Include="Models\textures\*.png" />
     <None Include="third_party\tinyobjloader\LICENSE" />
     <None Include="third_party\tinyobjloader\UPSTREAM_COMMIT.txt" />

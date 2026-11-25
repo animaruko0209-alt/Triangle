@@ -7,6 +7,24 @@
 
 struct AABB { float low[3], high[3]; };
 
+inline constexpr AABB CollisionArena = {{-3.0f, -2.0f, -1.0f}, {3.0f, 2.0f, 3.0f}};
+
+inline bool Overlaps(const AABB& a, const AABB& b)
+{
+    for (int axis = 0; axis < 3; ++axis) {
+        if (a.high[axis] < b.low[axis] || b.high[axis] < a.low[axis]) return false;
+    }
+    return true;
+}
+
+inline bool InsideCollisionArena(const AABB& box)
+{
+    for (int axis = 0; axis < 3; ++axis) {
+        if (box.low[axis] < CollisionArena.low[axis] || box.high[axis] > CollisionArena.high[axis]) return false;
+    }
+    return true;
+}
+
 // Use the complete rendering transform, including the model's fit and rotation.
 inline AABB WorldBounds(const ObjMesh& mesh, DirectX::FXMMATRIX world)
 {
@@ -54,8 +72,7 @@ inline bool ResolveCollision(const AABB& a, const AABB& b, CollisionBody& first,
 
 inline void ResolveWalls(const AABB& box, CollisionBody& body)
 {
-    const float low[] = {-3.0f, -2.0f, -1.0f};
-    const float high[] = {3.0f, 2.0f, 3.0f};
+    const auto& [low, high] = CollisionArena;
     for (int axis = 0; axis < 3; ++axis) {
         if (box.low[axis] < low[axis]) {
             body.position[axis] += low[axis] - box.low[axis];

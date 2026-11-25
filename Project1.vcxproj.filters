@@ -29,6 +29,12 @@
     <None Include="Models\platonic_m.mtl" />
     <None Include="Models\dice2.obj"><Filter>リソース ファイル</Filter></None>
     <None Include="Models\dice2.mtl"><Filter>リソース ファイル</Filter></None>
+    <None Include="Models\footBall.obj"><Filter>リソース ファイル</Filter></None>
+    <None Include="Models\footBall.mtl"><Filter>リソース ファイル</Filter></None>
+    <None Include="Models\soccer_ball.obj"><Filter>リソース ファイル</Filter></None>
+    <None Include="Models\soccer_ball.mtl"><Filter>リソース ファイル</Filter></None>
+    <None Include="Models\bullet.obj"><Filter>リソース ファイル</Filter></None>
+    <None Include="Models\bullet.mtl"><Filter>リソース ファイル</Filter></None>
     <None Include="Models\textures\*.png"><Filter>リソース ファイル</Filter></None>
   </ItemGroup>
   <ItemGroup>

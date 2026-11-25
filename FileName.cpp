@@ -12,12 +12,14 @@
 #include "ObjCollision.h"
 #include <chrono>
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <cfloat>
 #include <cstddef>
 #include <cstring>
 #include <cmath> 
 #include <iostream> 
+#include <random>
 #include <DirectXMath.h>// append 
 #include <wrl/client.h>
 #include <WICTextureLoader.h> /// append texture read 
@@ -27,7 +29,6 @@ ID3D11Device* g_device = nullptr;
 ID3D11DeviceContext* g_context = nullptr;
 IDXGISwapChain* g_swapChain = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
-ID3D11Buffer* g_vb = nullptr;
 ID3D11VertexShader* g_vs = nullptr;
 ID3D11PixelShader* g_ps = nullptr;
 ID3D11InputLayout* g_layout = nullptr;
@@ -77,7 +78,7 @@ struct MaterialBuffer
     float surfaceType;
     XMFLOAT4 textureFlags; // diffuse, normal, mask, reserved
 };
-enum class SurfaceType { Textured, Mirror, Light };
+enum class SurfaceType { Textured, Mirror, Light, ObjMaterial, Projectile };
 struct Material {
     ID3D11ShaderResourceView* diffuse;// Lanbert 照明 
     ID3D11ShaderResourceView* normal;// normal(法線) mapping 
@@ -120,7 +121,10 @@ XMFLOAT3 pointLightColor(1.0f, 1.0f, 1.0f);
 float cameraYaw = 0.0f, cameraPitch = 0.0f, cameraDistance = 5.0f;
 bool mouseDraggingL = false, mouseDraggingR = false;
 int lastMouseX = 0, lastMouseY = 0;
-enum class BoxShape { Cube, Cuboid123, Cuboid231, Cuboid312, ObjCube, ObjSphere, ObjPlatonic, ObjPlatonicMaterial, ObjDice };
+enum class BoxShape {
+    Cube, Cuboid123, Cuboid231, Cuboid312,
+    ObjCube, ObjSphere, ObjPlatonic, ObjPlatonicMaterial, ObjDice, ObjSoccerBall
+};
 BoxShape g_boxShape = BoxShape::ObjDice;
 bool g_boxShapeDirty = false;
 
@@ -171,17 +175,34 @@ using Microsoft::WRL::ComPtr;
 struct ObjMaterialTextures
 {
     ComPtr<ID3D11ShaderResourceView> diffuse, normal, mask;
-    bool hasDiffuseMap = false;
+    XMFLOAT4 diffuseColor;
 };
 ComPtr<ID3D11ShaderResourceView> g_defaultDiffuse, g_defaultNormal, g_defaultMask;
 std::filesystem::path objMaskTexture = L"mask_default.png";
 struct ObjAsset
 {
+    explicit ObjAsset(const wchar_t* filename, const wchar_t* fallbackDiffusePath = nullptr)
+        : filename(filename), fallbackDiffusePath(fallbackDiffusePath) {}
+
+    const wchar_t* filename;
+    const wchar_t* fallbackDiffusePath;
     ObjMesh mesh;
     std::vector<ObjMaterialTextures> textures;
+    ComPtr<ID3D11Buffer> vertexBuffer, indexBuffer;
     XMMATRIX fitTransform = XMMatrixIdentity();
 };
-ObjAsset g_objCube, g_objSphere, g_objPlatonic, g_objPlatonicMaterial, g_objDice;
+ObjAsset g_objCube(L"Models/cube.obj");
+ObjAsset g_objSphere(L"Models/sphere.obj");
+ObjAsset g_objPlatonic(L"Models/platonic.obj");
+ObjAsset g_objPlatonicMaterial(L"Models/platonic_m.obj");
+ObjAsset g_objDice(L"Models/dice2.obj");
+ObjAsset g_objFootball(L"Models/footBall.obj", L"Models/textures/football_fallback.png");
+ObjAsset g_objSoccerBall(L"Models/soccer_ball.obj", L"Models/textures/soccer_ball_fallback.png");
+ObjAsset g_objBullet(L"Models/bullet.obj");
+ObjAsset* const g_demoModels[] = {
+    &g_objCube, &g_objSphere, &g_objPlatonic, &g_objPlatonicMaterial, &g_objDice,
+    &g_objFootball, &g_objSoccerBall, &g_objBullet
+};
 
 const ObjAsset* SelectedObjAsset()
 {
@@ -191,13 +212,14 @@ const ObjAsset* SelectedObjAsset()
     case BoxShape::ObjPlatonic: return &g_objPlatonic;
     case BoxShape::ObjPlatonicMaterial: return &g_objPlatonicMaterial;
     case BoxShape::ObjDice: return &g_objDice;
+    case BoxShape::ObjSoccerBall: return &g_objSoccerBall;
     default: return nullptr;
     }
 }
 
-bool LoadDemoModel(const std::filesystem::path& relative, ObjAsset& asset)
+bool LoadDemoModel(ObjAsset& asset)
 {
-    const auto filename = ResolveAssetPath(relative);
+    const auto filename = ResolveAssetPath(asset.filename);
     std::string error, warning;
     if (!LoadOBJ(filename, asset.mesh, error, &warning)) {
         OutputDebugStringA((error + "\n").c_str());
@@ -221,11 +243,27 @@ bool LoadDemoModel(const std::filesystem::path& relative, ObjAsset& asset)
 }
 bool LoadDemoModels()
 {
-    return LoadDemoModel(L"Models/cube.obj", g_objCube) &&
-        LoadDemoModel(L"Models/sphere.obj", g_objSphere) &&
-        LoadDemoModel(L"Models/platonic.obj", g_objPlatonic) &&
-        LoadDemoModel(L"Models/platonic_m.obj", g_objPlatonicMaterial) &&
-        LoadDemoModel(L"Models/dice2.obj", g_objDice);
+    for (auto* asset : g_demoModels)
+        if (!LoadDemoModel(*asset)) return false;
+    return true;
+}
+bool CreateMeshBuffer(const void* data, UINT size, UINT bindFlags, ComPtr<ID3D11Buffer>& buffer)
+{
+    D3D11_BUFFER_DESC desc = {};
+    desc.ByteWidth = size;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = bindFlags;
+    D3D11_SUBRESOURCE_DATA initialData = {};
+    initialData.pSysMem = data;
+    return SUCCEEDED(g_device->CreateBuffer(&desc, &initialData, buffer.ReleaseAndGetAddressOf()));
+}
+bool CreateMeshBuffers(const Vertex* vertices, size_t vertexCount, const UINT* indices, size_t indexCount,
+    ComPtr<ID3D11Buffer>& vertexBuffer, ComPtr<ID3D11Buffer>& indexBuffer)
+{
+    return CreateMeshBuffer(vertices, static_cast<UINT>(vertexCount * sizeof(Vertex)),
+        D3D11_BIND_VERTEX_BUFFER, vertexBuffer) &&
+        CreateMeshBuffer(indices, static_cast<UINT>(indexCount * sizeof(UINT)),
+            D3D11_BIND_INDEX_BUFFER, indexBuffer);
 }
 // Texture pointers stay on the CPU, outside the GPU constant-buffer layout.
 bool LoadObjTexture(const std::filesystem::path& path, ComPtr<ID3D11ShaderResourceView>& texture)
@@ -235,19 +273,32 @@ bool LoadObjTexture(const std::filesystem::path& path, ComPtr<ID3D11ShaderResour
     if (FAILED(hr)) OutputDebugStringW((L"OBJ texture unavailable: " + path.wstring() + L"\n").c_str());
     return SUCCEEDED(hr);
 }
-bool LoadDemoModelTextures()
+bool LoadDemoModelResources()
 {
     if (!LoadObjTexture(ResolveAssetPath(L"Models/textures/diffuse_default.png"), g_defaultDiffuse) ||
         !LoadObjTexture(ResolveAssetPath(L"Models/textures/normal_default.png"), g_defaultNormal) ||
         !LoadObjTexture(ResolveAssetPath(L"Models/textures/mask_default.png"), g_defaultMask)) return false;
-    for (ObjAsset* asset : {&g_objCube, &g_objSphere, &g_objPlatonic, &g_objPlatonicMaterial, &g_objDice}) {
+    for (auto* asset : g_demoModels) {
+        const auto& mesh = asset->mesh;
+        if (!CreateMeshBuffers(mesh.vertices.data(), mesh.vertices.size(), mesh.indices.data(), mesh.indices.size(),
+            asset->vertexBuffer, asset->indexBuffer)) {
+            const std::wstring message = std::wstring(L"OBJ buffer creation failed: ") + asset->filename;
+            MessageBoxW(g_hWnd, message.c_str(), L"OBJ Error", MB_OK | MB_ICONERROR);
+            return false;
+        }
         asset->textures.resize(asset->mesh.materials.size());
         for (const auto& batch : asset->mesh.batches) {
             if (batch.materialId < 0) continue;
             auto& textures = asset->textures[batch.materialId];
             if (textures.diffuse) continue;
             const auto& mat = asset->mesh.materials[batch.materialId];
-            if (!mat.diffuseTexture.empty()) textures.hasDiffuseMap = LoadObjTexture(mat.diffuseTexture, textures.diffuse);
+            const bool hasDiffuseMap = !mat.diffuseTexture.empty() && LoadObjTexture(mat.diffuseTexture, textures.diffuse);
+            const bool hasDiffuseFallback = !mat.diffuseTexture.empty() && asset->fallbackDiffusePath;
+            if (!hasDiffuseMap && hasDiffuseFallback)
+                LoadObjTexture(ResolveAssetPath(asset->fallbackDiffusePath), textures.diffuse);
+            textures.diffuseColor = XMFLOAT4(mat.diffuse[0], mat.diffuse[1], mat.diffuse[2], mat.opacity);
+            if (hasDiffuseMap || hasDiffuseFallback)
+                textures.diffuseColor = XMFLOAT4(1, 1, 1, mat.opacity);
             if (!textures.diffuse) textures.diffuse = g_defaultDiffuse;
             if (!mat.normalTexture.empty()) LoadObjTexture(mat.normalTexture, textures.normal);
             if (!textures.normal) textures.normal = g_defaultNormal;
@@ -259,11 +310,14 @@ bool LoadDemoModelTextures()
     return true;
 }
 ///  IndexBuffer  //// 
-ID3D11Buffer* g_ib = nullptr;
 UINT indices[1200];// Index Array0
 UINT indices_back[1200];// Index Array1
 int IndexCount0 = 0;
 int IndexCount1 = 0;
+enum class DemoMode { Standard, Collision, TargetGame };
+DemoMode g_demoMode = DemoMode::Standard;
+constexpr wchar_t StandardDemoTitle[] = L"DirectX 11 Demo [R: Collision] [Enter: Target Game]";
+void HandleDemoKey(WPARAM key);
 //////////////////////////////////////// 
 // ウィンドウプロシージャ 
 LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -320,8 +374,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         case '9': SelectBoxShape(BoxShape::ObjCube); return 0;
         case '0': SelectBoxShape(BoxShape::ObjSphere); return 0;
         case 'T': SelectBoxShape(BoxShape::ObjDice); return 0;
+        case 'U': SelectBoxShape(BoxShape::ObjSoccerBall); return 0;
         case 'M': SelectBoxShape(BoxShape::ObjPlatonicMaterial); return 0;
         case 'P': SelectBoxShape(BoxShape::ObjPlatonic); return 0;
+        case 'R':
+        case VK_RETURN:
+        case VK_ESCAPE:
+        case VK_SPACE:
+            if (!(lParam & (1L << 30))) HandleDemoKey(wParam);
+            return 0;
         }
         break;
     case WM_DESTROY:
@@ -1127,8 +1188,9 @@ cbuffer ConstantBuffer : register(b0)
     // Reflection color is independent of the diffuse image (white plastic / gold metal).
     float3 specularTerm = specularColor.rgb * specular * specularIntensity * lightColor;
     float3 lighting = (diffuseTerm + specularTerm) * attenuation * intensity;
-    // Retain a faint ambient fill so texture remains readable on unlit faces.
-    lighting += baseColor * 0.035f;
+    // Keep the projectile visible when it passes between the camera and the point light.
+    float ambient = surfaceType > 3.5f ? 0.32f : 0.035f;
+    lighting += baseColor * ambient;
     float maskValue = textureFlags.z > 0.5f ? mask.Sample(sam, input.uv).r : 1.0f;
     return float4(saturate(lighting * maskValue), diffuseColor.a * color.a * input.col.a);
     } 
@@ -1345,74 +1407,14 @@ void Clear_view()
 void Render(const Vertex* vertices_, int vertexCount, const UINT* indices_, int indexCount, int move, SurfaceType surfaceType = SurfaceType::Textured, const XMMATRIX* modelTransform = nullptr, const ObjAsset* objAsset = nullptr, const XMMATRIX* worldOverride = nullptr)// Render change 7 / 22
 {
 
-    if (g_vb) { g_vb->Release(); g_vb = nullptr; }
-    if (g_ib) { g_ib->Release(); g_ib = nullptr; }
-    // >> from InitD3D() 
-    D3D11_BUFFER_DESC bd = {};
-    bd.Usage = D3D11_USAGE_DYNAMIC;
-    bd.ByteWidth = sizeof(Vertex) * vertexCount; // Vertexサイズ X 頂点数 
-    bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-
-    D3D11_SUBRESOURCE_DATA data = {};
-    data.pSysMem = vertices_;
-
-    HRESULT hr = g_device->CreateBuffer(&bd, &data, &g_vb);
-    if (FAILED(hr))
-    {
-        MessageBoxA(nullptr, "g_vb failed", "Error", MB_OK);
+    ComPtr<ID3D11Buffer> generatedVertices, generatedIndices;
+    if (!objAsset && !CreateMeshBuffers(vertices_, vertexCount, indices_, indexCount,
+        generatedVertices, generatedIndices)) {
+        MessageBoxW(g_hWnd, L"Mesh buffer creation failed", L"Error", MB_OK | MB_ICONERROR);
         return;
     }
-
-
-    // ★ 頂点バッファ更新  7/22 移動 
-    D3D11_MAPPED_SUBRESOURCE mapped;
-    hr = g_context->Map(g_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
-
-    if (FAILED(hr))
-    {
-        MessageBoxA(nullptr, "Map(g_vb) failed", "Error", MB_OK);
-        return;
-    }
-    memcpy(mapped.pData, vertices_, sizeof(Vertex)* vertexCount);
-
-    g_context->Unmap(g_vb, 0);
-
-    // インデックスバッファ追加 7/22 
-    D3D11_BUFFER_DESC ibd = {};
-
-    //ibd.Usage = D3D11_USAGE_DEFAULT; 
-    ibd.Usage = D3D11_USAGE_DYNAMIC;
-    ibd.ByteWidth = sizeof(UINT) * indexCount;// indicesのサイズ X インデックス数 
-    ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
-    ibd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-
-    D3D11_SUBRESOURCE_DATA idata = {};
-    idata.pSysMem = indices_;
-
-    hr = g_device->CreateBuffer(
-        &ibd,
-        &idata,
-        &g_ib);
-
-    if (FAILED(hr))
-    {
-        MessageBoxA(nullptr, "g_ib failed", "Error", MB_OK);
-        return;
-    }
-    // ★ インデックスバッファ更新 7/22 追加 
-    D3D11_MAPPED_SUBRESOURCE mappedIB;
-
-    hr = g_context->Map(g_ib, 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedIB);
-
-    if (FAILED(hr))
-    {
-        MessageBoxA(nullptr, "Map(g_ib) failed", "Error", MB_OK);
-        return;
-    }
-    memcpy(mappedIB.pData, indices_, sizeof(UINT)* indexCount);
-    g_context->Unmap(g_ib, 0);
-    ///////////////////// 
+    ID3D11Buffer* vertexBuffer = objAsset ? objAsset->vertexBuffer.Get() : generatedVertices.Get();
+    ID3D11Buffer* indexBuffer = objAsset ? objAsset->indexBuffer.Get() : generatedIndices.Get();
     // -------------------------------------------------- 
     // 回転行列  append 
     // -------------------------------------------------- 
@@ -1577,12 +1579,12 @@ void Render(const Vertex* vertices_, int vertexCount, const UINT* indices_, int 
     UINT stride = sizeof(Vertex);
     UINT offset = 0;
 
-    g_context->IASetVertexBuffers(0, 1, &g_vb, &stride, &offset);
+    g_context->IASetVertexBuffers(0, 1, &vertexBuffer, &stride, &offset);
 
 
     /// IndexBuffer を IA(Input Assembler)へ 
     g_context->IASetIndexBuffer(
-        g_ib,
+        indexBuffer,
         DXGI_FORMAT_R32_UINT,
         0);
 
@@ -1647,14 +1649,14 @@ if (objAsset && !objAsset->mesh.materials.empty()) {
         ID3D11ShaderResourceView* maps[] = {material.diffuse, material.normal, material.mask};
         if (batch.materialId >= 0 && size_t(batch.materialId) < objMesh->materials.size()) {
             const auto& mat = objMesh->materials[batch.materialId];
-            mb.color = XMFLOAT4(mat.diffuse[0], mat.diffuse[1], mat.diffuse[2], mat.opacity);
             mb.specularColor = XMFLOAT4(mat.specular[0], mat.specular[1], mat.specular[2], 1);
             mb.specularPower = mat.shininess;
             mb.specularIntensity = 1.0f;
             mb.diffuseWeight = 1.0f;
-            mb.surfaceType = 3.0f;
+            mb.surfaceType = static_cast<float>(surfaceType == SurfaceType::Projectile ?
+                SurfaceType::Projectile : SurfaceType::ObjMaterial);
             const auto& textures = objAsset->textures[batch.materialId];
-            if (textures.hasDiffuseMap) mb.color = XMFLOAT4(1, 1, 1, mat.opacity);
+            mb.color = textures.diffuseColor;
             maps[0] = textures.diffuse.Get();
             maps[1] = textures.normal.Get();
             maps[2] = textures.mask.Get();
@@ -1683,48 +1685,214 @@ void RenderSelectedBox()
         Render(vertices_cube, 24, indices_cube, IndexCountCube, 1, SurfaceType::Mirror);
     }
 }
-// R enables a separate two-OBJ simulation without changing the model selector.
-bool g_collisionDemo = false;
-CollisionBody g_bodies[2] = {
-    {{-1.5f, 0, 1}, {1.1f, 0.35f, 0.2f}},
-    {{1.5f, 0, 1}, {-1.1f, -0.25f, -0.15f}}
-};
-float g_collisionAngle = 0;
-const ObjAsset& CollisionAsset(int index) { return index == 0 ? g_objPlatonicMaterial : g_objDice; }
-XMMATRIX CollisionWorld(int index)
+struct CollisionObject
 {
-    const auto& p = g_bodies[index].position;
-    return CollisionAsset(index).fitTransform *
-        XMMatrixRotationRollPitchYaw(g_collisionAngle * 0.4f, g_collisionAngle, 0) *
+    const ObjAsset* asset;
+    CollisionBody body;
+    float size;
+    bool active = true;
+};
+constexpr size_t TargetCount = 3;
+struct CollisionScene
+{
+    std::array<CollisionObject, TargetCount + 1> objects;
+    float angle = 0.0f;
+};
+// Separate starting regions keep the models visible from the default camera.
+const CollisionScene g_initialScene{{{
+    {&g_objPlatonicMaterial, {{-1.6f,  0.95f, 1.0f}, {}}, 1.0f},
+    {&g_objDice,             {{ 1.6f,  0.95f, 1.0f}, {}}, 1.0f},
+    {&g_objFootball,         {{-1.6f, -0.95f, 1.0f}, {}}, 1.5f},
+    {&g_objBullet,           {{ 1.6f, -0.95f, 1.0f}, {}}, 0.5f}
+}}};
+CollisionScene g_collisionScene = g_initialScene;
+CollisionScene g_targetScene = g_initialScene;
+bool g_projectileInArena = false;
+
+void InitializeCollisionScene(CollisionScene& scene, bool targetGame)
+{
+    scene = g_initialScene;
+    scene.objects.back().active = !targetGame;
+    std::mt19937 random(std::random_device{}());
+    std::uniform_real_distribution<float> offset(-0.15f, 0.15f);
+    std::uniform_real_distribution<float> azimuth(0.0f, XM_2PI);
+    std::uniform_real_distribution<float> vertical(-1.0f, 1.0f);
+    std::uniform_real_distribution<float> speed(targetGame ? 2.0f : 5.0f, 8.0f);
+    for (auto& object : scene.objects) {
+        if (!object.active) continue;
+        for (float& coordinate : object.body.position)
+            coordinate += offset(random);
+        const float angle = azimuth(random);
+        const float y = vertical(random);
+        const float magnitude = speed(random);
+        const float horizontal = magnitude * std::sqrt(1.0f - y * y);
+        object.body.velocity[0] = horizontal * std::cos(angle);
+        object.body.velocity[1] = magnitude * y;
+        object.body.velocity[2] = horizontal * std::sin(angle);
+    }
+}
+XMMATRIX CollisionWorld(const CollisionObject& object, float angle)
+{
+    const auto& p = object.body.position;
+    return object.asset->fitTransform * XMMatrixScaling(object.size, object.size, object.size) *
+        XMMatrixRotationRollPitchYaw(angle * 0.4f, angle, 0) *
         XMMatrixTranslation(p[0], p[1], p[2]);
+}
+AABB CollisionBounds(const CollisionObject& object, float angle)
+{
+    return WorldBounds(object.asset->mesh, CollisionWorld(object, angle));
+}
+
+size_t RemainingTargets()
+{
+    return std::count_if(g_targetScene.objects.begin(), g_targetScene.objects.end() - 1,
+        [](const CollisionObject& object) { return object.active; });
+}
+
+void UpdateDemoTitle()
+{
+    if (g_demoMode == DemoMode::TargetGame) {
+        const size_t remaining = RemainingTargets();
+        std::wstring title = L"OBJ Target Game | ";
+        if (remaining == 0) title += L"Game Clear";
+        else title += L"Remaining: " + std::to_wstring(remaining) + L"/" + std::to_wstring(TargetCount);
+        title += L" [Space: Shoot] [Enter: Restart] [Esc: Back]";
+        SetWindowTextW(g_hWnd, title.c_str());
+    }
+    else if (g_demoMode == DemoMode::Collision) {
+        SetWindowTextW(g_hWnd, L"OBJ Collision Demo [R: Back] [Enter: Target Game]");
+    }
+    else {
+        SetWindowTextW(g_hWnd, StandardDemoTitle);
+    }
+}
+
+void LaunchProjectile()
+{
+    const float eye[] = {camera_xposition, camera_yposition, camera_zposition};
+    const float distance = std::sqrt(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]);
+    if (distance < 0.0001f) return;
+
+    auto& projectile = g_targetScene.objects.back();
+    // The origin is the view target. Keep each update short even if the camera is far away.
+    const float scale = (std::min)(1.0f, 20.0f / distance);
+    for (int axis = 0; axis < 3; ++axis) {
+        projectile.body.position[axis] = eye[axis];
+        projectile.body.velocity[axis] = -eye[axis] * scale;
+    }
+    projectile.active = true;
+    g_projectileInArena = InsideCollisionArena(CollisionBounds(projectile, g_targetScene.angle));
+    OutputDebugStringA("OBJ projectile launched\n");
+}
+
+void HandleDemoKey(WPARAM key)
+{
+    switch (key) {
+    case 'R':
+        g_demoMode = g_demoMode == DemoMode::Collision ? DemoMode::Standard : DemoMode::Collision;
+        break;
+    case VK_RETURN:
+        InitializeCollisionScene(g_targetScene, true);
+        g_projectileInArena = false;
+        g_demoMode = DemoMode::TargetGame;
+        break;
+    case VK_ESCAPE:
+        if (g_demoMode != DemoMode::TargetGame) return;
+        g_demoMode = DemoMode::Standard;
+        break;
+    case VK_SPACE:
+        if (g_demoMode == DemoMode::TargetGame) LaunchProjectile();
+        return;
+    default:
+        return;
+    }
+    UpdateDemoTitle();
+}
+
+void MoveCollisionBody(CollisionBody& body, float dt)
+{
+    for (int axis = 0; axis < 3; ++axis)
+        body.position[axis] += body.velocity[axis] * dt;
+}
+
+void UpdateProjectile(float dt)
+{
+    auto& objects = g_targetScene.objects;
+    auto& projectile = objects.back();
+    if (!projectile.active) return;
+
+    MoveCollisionBody(projectile.body, dt);
+    const float angle = g_targetScene.angle;
+    auto bounds = CollisionBounds(projectile, angle);
+    // A shot may start outside the arena. Enable walls once the whole model has entered.
+    if (g_projectileInArena) {
+        ResolveWalls(bounds, projectile.body);
+        bounds = CollisionBounds(projectile, angle);
+    }
+    else {
+        g_projectileInArena = InsideCollisionArena(bounds);
+    }
+
+    bool hit = false;
+    for (size_t i = 0; i < TargetCount; ++i) {
+        auto& target = objects[i];
+        if (target.active && Overlaps(bounds, CollisionBounds(target, angle))) {
+            target.active = false;
+            hit = true;
+            OutputDebugStringA("OBJ target hit\n");
+        }
+    }
+    if (hit) {
+        if (RemainingTargets() == 0) OutputDebugStringA("Game Clear\n");
+        UpdateDemoTitle();
+    }
 }
 void UpdateCollisionDemo(float deltaTime)
 {
+    const bool targetGame = g_demoMode == DemoMode::TargetGame;
+    auto& scene = targetGame ? g_targetScene : g_collisionScene;
+    auto& objects = scene.objects;
+    const size_t movingCount = targetGame ? TargetCount : objects.size();
     // Bounded substeps prevent fast motion from skipping through another body.
     const int steps = (std::max)(1, static_cast<int>(std::ceil(deltaTime / (1.0f / 120))));
     const float dt = deltaTime / steps;
     for (int step = 0; step < steps; ++step) {
-        g_collisionAngle += dt;
-        for (int i = 0; i < 2; ++i) {
-            for (int axis = 0; axis < 3; ++axis)
-                g_bodies[i].position[axis] += g_bodies[i].velocity[axis] * dt;
-            ResolveWalls(WorldBounds(CollisionAsset(i).mesh, CollisionWorld(i)), g_bodies[i]);
+        scene.angle += dt;
+        for (size_t i = 0; i < movingCount; ++i) {
+            auto& object = objects[i];
+            if (!object.active) continue;
+            MoveCollisionBody(object.body, dt);
+            ResolveWalls(CollisionBounds(object, scene.angle), object.body);
         }
-        if (ResolveCollision(WorldBounds(CollisionAsset(0).mesh, CollisionWorld(0)),
-            WorldBounds(CollisionAsset(1).mesh, CollisionWorld(1)), g_bodies[0], g_bodies[1]))
-            OutputDebugStringA("OBJ AABB collision\n");
-        for (int i = 0; i < 2; ++i)
-            ResolveWalls(WorldBounds(CollisionAsset(i).mesh, CollisionWorld(i)), g_bodies[i]);
+        for (size_t i = 0; i < movingCount; ++i) {
+            auto& first = objects[i];
+            if (!first.active) continue;
+            auto firstBounds = CollisionBounds(first, scene.angle);
+            for (size_t j = i + 1; j < movingCount; ++j) {
+                auto& second = objects[j];
+                if (!second.active || !ResolveCollision(firstBounds, CollisionBounds(second, scene.angle), first.body, second.body))
+                    continue;
+                OutputDebugStringA("OBJ AABB collision\n");
+                ResolveWalls(CollisionBounds(first, scene.angle), first.body);
+                ResolveWalls(CollisionBounds(second, scene.angle), second.body);
+                firstBounds = CollisionBounds(first, scene.angle);
+            }
+        }
+        if (targetGame) UpdateProjectile(dt);
     }
 }
 void RenderCollisionDemo()
 {
-    for (int i = 0; i < 2; ++i) {
-        const auto& asset = CollisionAsset(i);
-        const XMMATRIX world = CollisionWorld(i);
+    const bool targetGame = g_demoMode == DemoMode::TargetGame;
+    const auto& scene = targetGame ? g_targetScene : g_collisionScene;
+    for (const auto& object : scene.objects) {
+        if (!object.active) continue;
+        const auto& asset = *object.asset;
+        const XMMATRIX world = CollisionWorld(object, scene.angle);
+        const auto surface = targetGame && &object == &scene.objects.back() ? SurfaceType::Projectile : SurfaceType::Mirror;
         Render(asset.mesh.vertices.data(), static_cast<int>(asset.mesh.vertices.size()),
             asset.mesh.indices.data(), static_cast<int>(asset.mesh.indices.size()), 0,
-            SurfaceType::Mirror, nullptr, &asset, &world);
+            surface, nullptr, &asset, &world);
     }
 }
 void AfterRender()
@@ -1735,10 +1903,12 @@ void AfterRender()
 void Cleanup()
 {
     if (g_context) g_context->ClearState();
-    for (ObjAsset* asset : {&g_objCube, &g_objSphere, &g_objPlatonic, &g_objPlatonicMaterial, &g_objDice})
+    for (auto* asset : g_demoModels) {
         asset->textures.clear();
+        asset->vertexBuffer.Reset();
+        asset->indexBuffer.Reset();
+    }
     g_defaultDiffuse.Reset(); g_defaultNormal.Reset(); g_defaultMask.Reset();
-    if (g_ib) g_ib->Release();
     if (g_dsv) g_dsv->Release();
     if (g_sampler) g_sampler->Release();
     if (g_texture0) g_texture0->Release();
@@ -1754,7 +1924,6 @@ void Cleanup()
     if (g_layout) g_layout->Release();
     if (g_ps) g_ps->Release();
     if (g_vs) g_vs->Release();
-    if (g_vb) g_vb->Release();
     if (g_rtv) g_rtv->Release();
     if (g_swapChain) g_swapChain->Release();
     if (g_context) g_context->Release();
@@ -1769,13 +1938,14 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int)
     hInst, nullptr, nullptr, nullptr, nullptr,
     L"DX11Window", nullptr };
     RegisterClassEx(&wc);
-    g_hWnd = CreateWindow(L"DX11Window", L"DX11 Triangle",
+    g_hWnd = CreateWindow(L"DX11Window", StandardDemoTitle,
         WS_OVERLAPPEDWINDOW, 100, 100, 800, 600,
         nullptr, nullptr, hInst, nullptr);
     ShowWindow(g_hWnd, SW_SHOWDEFAULT);
     if (!LoadDemoModels()) { DestroyWindow(g_hWnd); CoUninitialize(); return 1; }
     if (!InitD3D()) { Cleanup(); CoUninitialize(); return 1; }
-    if (!LoadDemoModelTextures()) { Cleanup(); DestroyWindow(g_hWnd); CoUninitialize(); return 1; }
+    if (!LoadDemoModelResources()) { Cleanup(); DestroyWindow(g_hWnd); CoUninitialize(); return 1; }
+    InitializeCollisionScene(g_collisionScene, false);
     int num = 5;//Regular number
 
     TriangleIndex* triangle5;
@@ -1809,7 +1979,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int)
 
     MSG msg = {};
     auto previousFrame = std::chrono::steady_clock::now();
-    bool rWasDown = false;
     while (msg.message != WM_QUIT) {
         if (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
@@ -1819,13 +1988,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int)
         const auto now = std::chrono::steady_clock::now();
         const float dt = (std::min)(0.05f, std::chrono::duration<float>(now - previousFrame).count());
         previousFrame = now;
-        const bool rDown = GetActiveWindow() == g_hWnd && (GetAsyncKeyState('R') & 0x8000);
-        if (rDown && !rWasDown) {
-            g_collisionDemo = !g_collisionDemo;
-            SetWindowTextW(g_hWnd, g_collisionDemo ? L"OBJ Collision Demo [R: Back]" : L"DirectX 11 Demo [R: Collision]");
-        }
-        rWasDown = rDown;
-        if (g_collisionDemo) UpdateCollisionDemo(dt);
+        if (g_demoMode != DemoMode::Standard) UpdateCollisionDemo(dt);
         const int previousNum = num;
         if (GetActiveWindow() == g_hWnd) {
             if (GetAsyncKeyState('3') & 0x8000) {
@@ -1961,7 +2124,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int)
         float zr_old = zr;
         xr = 1.0f; yr = 1.0f; zr = 0.0f; // X/Y 回転で立体的に回転
         material.diffuse = g_texture1;
-        if (g_collisionDemo) RenderCollisionDemo();
+        if (g_demoMode != DemoMode::Standard) RenderCollisionDemo();
         else RenderSelectedBox();
 
         // 状態を復元
