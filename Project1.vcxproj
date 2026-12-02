@@ -147,6 +147,8 @@
     <None Include="Models\soccer_ball.mtl" />
     <None Include="Models\bullet.obj" />
     <None Include="Models\bullet.mtl" />
+    <None Include="Models\particle.obj" />
+    <None Include="Models\particle.mtl" />
     <None Include="Models\textures\*.png" />
     <None Include="Assets\*.png;Assets\*.spritefont" />
     <None Include="third_party\tinyobjloader\LICENSE" />

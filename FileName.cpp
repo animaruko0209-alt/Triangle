@@ -204,9 +204,10 @@ ObjAsset g_objDice(L"Models/dice2.obj");
 ObjAsset g_objFootball(L"Models/footBall.obj", L"Models/textures/football_fallback.png");
 ObjAsset g_objSoccerBall(L"Models/soccer_ball.obj", L"Models/textures/soccer_ball_fallback.png");
 ObjAsset g_objBullet(L"Models/bullet.obj");
+ObjAsset g_objParticle(L"Models/particle.obj");
 ObjAsset* const g_demoModels[] = {
     &g_objCube, &g_objSphere, &g_objPlatonic, &g_objPlatonicMaterial, &g_objDice,
-    &g_objFootball, &g_objSoccerBall, &g_objBullet
+    &g_objFootball, &g_objSoccerBall, &g_objBullet, &g_objParticle
 };
 
 const ObjAsset* SelectedObjAsset()
@@ -1715,6 +1716,26 @@ CollisionScene g_collisionScene = g_initialScene;
 CollisionScene g_targetScene = g_initialScene;
 bool g_projectileInArena = false;
 
+struct HitParticle
+{
+    CollisionBody motion;
+    float age = 0.0f;
+};
+constexpr float ParticleLifetime = 1.0f;
+std::vector<HitParticle> g_hitParticles;
+
+void SpawnHitParticles(const CollisionBody& projectile)
+{
+    static std::mt19937 random(std::random_device{}());
+    std::uniform_real_distribution<float> speed(-5.0f, 5.0f);
+    for (int i = 0; i < 25; ++i) {
+        HitParticle particle{projectile};
+        for (float& velocity : particle.motion.velocity)
+            velocity = speed(random);
+        g_hitParticles.push_back(particle);
+    }
+}
+
 enum class TargetResult { Playing, Clear, Over };
 struct TargetStatus
 {
@@ -1876,6 +1897,7 @@ void HandleDemoKey(WPARAM key)
     case VK_RETURN:
         InitializeCollisionScene(g_targetScene, true);
         g_targetStatus = {};
+        g_hitParticles.clear();
         g_projectileInArena = false;
         g_demoMode = DemoMode::TargetGame;
         break;
@@ -1885,13 +1907,13 @@ void HandleDemoKey(WPARAM key)
         break;
     case VK_SPACE:
         if (g_demoMode != DemoMode::TargetGame || g_targetStatus.result != TargetResult::Playing) return;
-        --g_targetStatus.bullets;
-        g_targetStatus.hp -= 10;
         if (g_targetStatus.bullets == 0 || g_targetStatus.hp == 0) {
             g_targetStatus.result = TargetResult::Over;
             UpdateDemoTitle();
         }
         else {
+            --g_targetStatus.bullets;
+            g_targetStatus.hp -= 10;
             LaunchProjectile();
         }
         return;
@@ -1905,6 +1927,19 @@ void MoveCollisionBody(CollisionBody& body, float dt)
 {
     for (int axis = 0; axis < 3; ++axis)
         body.position[axis] += body.velocity[axis] * dt;
+}
+
+void UpdateHitParticles(float dt)
+{
+    constexpr float Gravity = 9.8f;
+    for (auto& particle : g_hitParticles) {
+        MoveCollisionBody(particle.motion, dt);
+        particle.motion.position[1] -= 0.5f * Gravity * dt * dt;
+        particle.motion.velocity[1] -= Gravity * dt;
+        particle.age += dt;
+    }
+    g_hitParticles.erase(std::remove_if(g_hitParticles.begin(), g_hitParticles.end(),
+        [](const HitParticle& particle) { return particle.age >= ParticleLifetime; }), g_hitParticles.end());
 }
 
 void UpdateProjectile(float dt)
@@ -1930,6 +1965,7 @@ void UpdateProjectile(float dt)
         auto& target = objects[i];
         if (target.active && Overlaps(bounds, CollisionBounds(target, angle))) {
             target.active = false;
+            SpawnHitParticles(projectile.body);
             g_targetStatus.score += 10;
             hit = true;
             OutputDebugStringA("OBJ target hit\n");
@@ -1946,6 +1982,7 @@ void UpdateProjectile(float dt)
 void UpdateCollisionDemo(float deltaTime)
 {
     const bool targetGame = g_demoMode == DemoMode::TargetGame;
+    if (targetGame) UpdateHitParticles(deltaTime);
     if (targetGame && g_targetStatus.result != TargetResult::Playing) return;
     auto& scene = targetGame ? g_targetScene : g_collisionScene;
     auto& objects = scene.objects;
@@ -1993,6 +2030,19 @@ void RenderCollisionDemo()
         Render(asset.mesh.vertices.data(), static_cast<int>(asset.mesh.vertices.size()),
             asset.mesh.indices.data(), static_cast<int>(asset.mesh.indices.size()), 0,
             surface, nullptr, &asset, &world);
+    }
+    if (targetGame) {
+        const auto& asset = g_objParticle;
+        for (const auto& particle : g_hitParticles) {
+            const auto& position = particle.motion.position;
+            const float age = particle.age;
+            const XMMATRIX world = asset.fitTransform * XMMatrixScaling(0.2f, 0.2f, 0.2f) *
+                XMMatrixRotationRollPitchYaw(age, 2.0f * age, 3.0f * age) *
+                XMMatrixTranslation(position[0], position[1], position[2]);
+            Render(asset.mesh.vertices.data(), static_cast<int>(asset.mesh.vertices.size()),
+                asset.mesh.indices.data(), static_cast<int>(asset.mesh.indices.size()), 0,
+                SurfaceType::ObjMaterial, nullptr, &asset, &world);
+        }
     }
 }
 void AfterRender()

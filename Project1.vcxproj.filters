@@ -35,6 +35,8 @@
     <None Include="Models\soccer_ball.mtl"><Filter>リソース ファイル</Filter></None>
     <None Include="Models\bullet.obj"><Filter>リソース ファイル</Filter></None>
     <None Include="Models\bullet.mtl"><Filter>リソース ファイル</Filter></None>
+    <None Include="Models\particle.obj"><Filter>リソース ファイル</Filter></None>
+    <None Include="Models\particle.mtl"><Filter>リソース ファイル</Filter></None>
     <None Include="Models\textures\*.png"><Filter>リソース ファイル</Filter></None>
   </ItemGroup>
   <ItemGroup>
