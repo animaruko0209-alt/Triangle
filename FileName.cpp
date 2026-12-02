@@ -22,6 +22,11 @@
 #include <random>
 #include <DirectXMath.h>// append 
 #include <wrl/client.h>
+#include <DirectXColors.h>
+#include <SpriteBatch.h>
+#include <SpriteFont.h>
+#include <memory>
+#include <exception>
 #include <WICTextureLoader.h> /// append texture read 
 // グローバル 
 HWND g_hWnd = nullptr;
@@ -370,13 +375,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         case 'C': SelectBoxShape(BoxShape::Cube); return 0;
         case 'V': SelectBoxShape(BoxShape::Cuboid123); return 0;
         case 'B': SelectBoxShape(BoxShape::Cuboid231); return 0;
-        case 'N': SelectBoxShape(BoxShape::Cuboid312); return 0;
         case '9': SelectBoxShape(BoxShape::ObjCube); return 0;
         case '0': SelectBoxShape(BoxShape::ObjSphere); return 0;
         case 'T': SelectBoxShape(BoxShape::ObjDice); return 0;
         case 'U': SelectBoxShape(BoxShape::ObjSoccerBall); return 0;
         case 'M': SelectBoxShape(BoxShape::ObjPlatonicMaterial); return 0;
         case 'P': SelectBoxShape(BoxShape::ObjPlatonic); return 0;
+        case 'N':
+        case 'Y':
         case 'R':
         case VK_RETURN:
         case VK_ESCAPE:
@@ -1709,6 +1715,68 @@ CollisionScene g_collisionScene = g_initialScene;
 CollisionScene g_targetScene = g_initialScene;
 bool g_projectileInArena = false;
 
+enum class TargetResult { Playing, Clear, Over };
+struct TargetStatus
+{
+    int score = 0;
+    int hp = 100;
+    int bullets = 10;
+    TargetResult result = TargetResult::Playing;
+};
+TargetStatus g_targetStatus;
+std::unique_ptr<SpriteBatch> g_spriteBatch;
+std::unique_ptr<SpriteFont> g_spriteFont;
+std::array<ComPtr<ID3D11ShaderResourceView>, 3> g_hpIcons;
+
+bool LoadTargetHud()
+{
+    const wchar_t* const paths[] = {
+        L"Assets/hp_Green.png", L"Assets/hp_Yellow.png", L"Assets/hp_Red.png"
+    };
+    for (size_t i = 0; i < g_hpIcons.size(); ++i) {
+        if (!LoadObjTexture(ResolveAssetPath(paths[i]), g_hpIcons[i])) return false;
+    }
+    try {
+        g_spriteBatch = std::make_unique<SpriteBatch>(g_context);
+        g_spriteFont = std::make_unique<SpriteFont>(g_device,
+            ResolveAssetPath(L"Assets/Meiryo.spritefont").c_str());
+    }
+    catch (const std::exception& error) {
+        OutputDebugStringA(error.what());
+        return false;
+    }
+    return true;
+}
+
+void RenderTargetHud()
+{
+    const auto& status = g_targetStatus;
+    const size_t icon = status.hp < 20 ? 2 : status.hp < 50 ? 1 : 0;
+    const auto score = L"SCORE : " + std::to_wstring(status.score);
+    const auto hp = L"HP : " + std::to_wstring(status.hp);
+    const auto bullets = L"BULLET : " + std::to_wstring(status.bullets);
+    g_spriteBatch->Begin();
+    g_spriteBatch->Draw(g_hpIcons[icon].Get(), XMFLOAT2(20, 20), nullptr,
+        Colors::White, 0.0f, XMFLOAT2(0, 0), 0.5f);
+    g_spriteFont->DrawString(g_spriteBatch.get(), score.c_str(), XMFLOAT2(60, 20));
+    g_spriteFont->DrawString(g_spriteBatch.get(), hp.c_str(), XMFLOAT2(60, 50));
+    g_spriteFont->DrawString(g_spriteBatch.get(), bullets.c_str(), XMFLOAT2(60, 80));
+    if (status.result != TargetResult::Playing) {
+        const bool clear = status.result == TargetResult::Clear;
+        const wchar_t* message = clear ? L"GAME CLEAR !! Restart(Y/N)" : L"GAME OVER !! Restart(Y/N)";
+        XMFLOAT2 origin;
+        XMStoreFloat2(&origin, XMVectorScale(g_spriteFont->MeasureString(message), 0.5f));
+        g_spriteFont->DrawString(g_spriteBatch.get(), message, XMFLOAT2(400, 300),
+            clear ? Colors::Green : Colors::Red, 0.0f, origin);
+    }
+    g_spriteBatch->End();
+
+    // Restore the D3D11 defaults used by the 3D pass.
+    g_context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+    g_context->OMSetDepthStencilState(nullptr, 0);
+    g_context->RSSetState(nullptr);
+}
+
 void InitializeCollisionScene(CollisionScene& scene, bool targetGame)
 {
     scene = g_initialScene;
@@ -1754,9 +1822,14 @@ void UpdateDemoTitle()
     if (g_demoMode == DemoMode::TargetGame) {
         const size_t remaining = RemainingTargets();
         std::wstring title = L"OBJ Target Game | ";
-        if (remaining == 0) title += L"Game Clear";
-        else title += L"Remaining: " + std::to_wstring(remaining) + L"/" + std::to_wstring(TargetCount);
-        title += L" [Space: Shoot] [Enter: Restart] [Esc: Back]";
+        if (g_targetStatus.result == TargetResult::Playing) {
+            title += L"Remaining: " + std::to_wstring(remaining) + L"/" + std::to_wstring(TargetCount);
+            title += L" [Space: Shoot] [Enter: Restart] [Esc: Back]";
+        }
+        else {
+            title += g_targetStatus.result == TargetResult::Clear ? L"Game Clear" : L"Game Over";
+            title += L" [Y: Restart] [N: Quit] [Esc: Back]";
+        }
         SetWindowTextW(g_hWnd, title.c_str());
     }
     else if (g_demoMode == DemoMode::Collision) {
@@ -1791,8 +1864,18 @@ void HandleDemoKey(WPARAM key)
     case 'R':
         g_demoMode = g_demoMode == DemoMode::Collision ? DemoMode::Standard : DemoMode::Collision;
         break;
+    case 'N':
+        if (g_demoMode == DemoMode::TargetGame && g_targetStatus.result != TargetResult::Playing)
+            DestroyWindow(g_hWnd);
+        else
+            SelectBoxShape(BoxShape::Cuboid312);
+        return;
+    case 'Y':
+        if (g_demoMode != DemoMode::TargetGame || g_targetStatus.result == TargetResult::Playing) return;
+        [[fallthrough]];
     case VK_RETURN:
         InitializeCollisionScene(g_targetScene, true);
+        g_targetStatus = {};
         g_projectileInArena = false;
         g_demoMode = DemoMode::TargetGame;
         break;
@@ -1801,7 +1884,16 @@ void HandleDemoKey(WPARAM key)
         g_demoMode = DemoMode::Standard;
         break;
     case VK_SPACE:
-        if (g_demoMode == DemoMode::TargetGame) LaunchProjectile();
+        if (g_demoMode != DemoMode::TargetGame || g_targetStatus.result != TargetResult::Playing) return;
+        --g_targetStatus.bullets;
+        g_targetStatus.hp -= 10;
+        if (g_targetStatus.bullets == 0 || g_targetStatus.hp == 0) {
+            g_targetStatus.result = TargetResult::Over;
+            UpdateDemoTitle();
+        }
+        else {
+            LaunchProjectile();
+        }
         return;
     default:
         return;
@@ -1838,18 +1930,23 @@ void UpdateProjectile(float dt)
         auto& target = objects[i];
         if (target.active && Overlaps(bounds, CollisionBounds(target, angle))) {
             target.active = false;
+            g_targetStatus.score += 10;
             hit = true;
             OutputDebugStringA("OBJ target hit\n");
         }
     }
     if (hit) {
-        if (RemainingTargets() == 0) OutputDebugStringA("Game Clear\n");
+        if (RemainingTargets() == 0) {
+            g_targetStatus.result = TargetResult::Clear;
+            OutputDebugStringA("Game Clear\n");
+        }
         UpdateDemoTitle();
     }
 }
 void UpdateCollisionDemo(float deltaTime)
 {
     const bool targetGame = g_demoMode == DemoMode::TargetGame;
+    if (targetGame && g_targetStatus.result != TargetResult::Playing) return;
     auto& scene = targetGame ? g_targetScene : g_collisionScene;
     auto& objects = scene.objects;
     const size_t movingCount = targetGame ? TargetCount : objects.size();
@@ -1878,7 +1975,10 @@ void UpdateCollisionDemo(float deltaTime)
                 firstBounds = CollisionBounds(first, scene.angle);
             }
         }
-        if (targetGame) UpdateProjectile(dt);
+        if (targetGame) {
+            UpdateProjectile(dt);
+            if (g_targetStatus.result != TargetResult::Playing) break;
+        }
     }
 }
 void RenderCollisionDemo()
@@ -1903,6 +2003,9 @@ void AfterRender()
 void Cleanup()
 {
     if (g_context) g_context->ClearState();
+    g_spriteFont.reset();
+    g_spriteBatch.reset();
+    for (auto& icon : g_hpIcons) icon.Reset();
     for (auto* asset : g_demoModels) {
         asset->textures.clear();
         asset->vertexBuffer.Reset();
@@ -1944,7 +2047,12 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int)
     ShowWindow(g_hWnd, SW_SHOWDEFAULT);
     if (!LoadDemoModels()) { DestroyWindow(g_hWnd); CoUninitialize(); return 1; }
     if (!InitD3D()) { Cleanup(); CoUninitialize(); return 1; }
-    if (!LoadDemoModelResources()) { Cleanup(); DestroyWindow(g_hWnd); CoUninitialize(); return 1; }
+    if (!LoadDemoModelResources() || !LoadTargetHud()) {
+        Cleanup();
+        DestroyWindow(g_hWnd);
+        CoUninitialize();
+        return 1;
+    }
     InitializeCollisionScene(g_collisionScene, false);
     int num = 5;//Regular number
 
@@ -2135,6 +2243,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int)
         // --- Cube 描画ここまで ---
         // Draw the source marker without changing the cube's transform or rotation.
         Render(vertices_light, 24, indices_cube, IndexCountCube, 0, SurfaceType::Light);
+        if (g_demoMode == DemoMode::TargetGame) RenderTargetHud();
         AfterRender();
     }
     Cleanup();

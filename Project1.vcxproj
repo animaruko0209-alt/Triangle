@@ -148,11 +148,13 @@
     <None Include="Models\bullet.obj" />
     <None Include="Models\bullet.mtl" />
     <None Include="Models\textures\*.png" />
+    <None Include="Assets\*.png;Assets\*.spritefont" />
     <None Include="third_party\tinyobjloader\LICENSE" />
     <None Include="third_party\tinyobjloader\UPSTREAM_COMMIT.txt" />
   </ItemGroup>
   <ItemGroup>
     <TextureAsset Include="$(ProjectDir)*.png" />
+    <HudAsset Include="$(ProjectDir)Assets\*.png;$(ProjectDir)Assets\*.spritefont" />
     <ModelAsset Include="$(ProjectDir)Models\**\*.obj;$(ProjectDir)Models\**\*.mtl;$(ProjectDir)Models\**\*.png" />
   </ItemGroup>
   <ItemGroup>
@@ -163,6 +165,7 @@
   </ItemGroup>
   <Target Name="CopyTextures" AfterTargets="Build">
     <Copy SourceFiles="@(TextureAsset)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(HudAsset)" DestinationFolder="$(OutDir)Assets" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(ModelAsset)" DestinationFolder="$(OutDir)Models\%(ModelAsset.RecursiveDir)" SkipUnchangedFiles="true" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
