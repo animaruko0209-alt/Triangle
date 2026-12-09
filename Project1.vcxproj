@@ -131,6 +131,7 @@
   <ItemGroup>
     <ClCompile Include="FileName.cpp" />
     <ClCompile Include="ObjLoader.cpp" />
+    <ClCompile Include="Sprite.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />
@@ -149,6 +150,8 @@
     <None Include="Models\bullet.mtl" />
     <None Include="Models\particle.obj" />
     <None Include="Models\particle.mtl" />
+    <None Include="Models\particle3.obj" />
+    <None Include="Models\particle3.mtl" />
     <None Include="Models\textures\*.png" />
     <None Include="Assets\*.png;Assets\*.spritefont" />
     <None Include="third_party\tinyobjloader\LICENSE" />
@@ -163,6 +166,7 @@
     <ClInclude Include="Vertex.h" />
     <ClInclude Include="ObjLoader.h" />
     <ClInclude Include="ObjCollision.h" />
+    <ClInclude Include="Sprite.h" />
     <ClInclude Include="third_party\tinyobjloader\tiny_obj_loader.h" />
   </ItemGroup>
   <Target Name="CopyTextures" AfterTargets="Build">

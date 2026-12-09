@@ -16,6 +16,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ObjLoader.cpp"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClCompile Include="Sprite.cpp"><Filter>ソース ファイル</Filter></ClCompile>
     <ClCompile Include="FileName.cpp">
       <Filter>ソース ファイル</Filter>
     </ClCompile>
@@ -37,11 +38,14 @@
     <None Include="Models\bullet.mtl"><Filter>リソース ファイル</Filter></None>
     <None Include="Models\particle.obj"><Filter>リソース ファイル</Filter></None>
     <None Include="Models\particle.mtl"><Filter>リソース ファイル</Filter></None>
+    <None Include="Models\particle3.obj"><Filter>リソース ファイル</Filter></None>
+    <None Include="Models\particle3.mtl"><Filter>リソース ファイル</Filter></None>
     <None Include="Models\textures\*.png"><Filter>リソース ファイル</Filter></None>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Vertex.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="ObjLoader.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClInclude Include="Sprite.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="third_party\tinyobjloader\tiny_obj_loader.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
   </ItemGroup>
 </Project>
